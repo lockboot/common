@@ -1,0 +1,20 @@
+# Rust / cargo (the build container sets CARGO_HOME=/src/.cargo, RUSTUP_HOME=/src/.rustup)
+target
+.cargo/.global-cache
+.cargo/.package-cache
+.cargo/.package-cache-mutate
+.cargo/git
+.cargo/registry
+.cargo/.crates.toml
+.cargo/.crates2.json
+.cargo/bin/
+.rustup
+
+# Dev-container HOME junk (HOME=/src maps onto this repo root in the build container)
+.bashrc
+.config
+.gitconfig
+.cache
+.local
+.python_history
+__pycache__
