@@ -12,7 +12,8 @@
 //! - `https://` is TLS 1.3 only (rustls's unbuffered client, RustCrypto provider, webpki-roots CA
 //!   set, server name and validity checked). TLS 1.2 is not compiled in.
 //! - [`Client::get`] follows up to [`MAX_REDIRECTS`] redirects to `http(s)://` URLs and requires a
-//!   2xx status.
+//!   2xx status. [`Client::get_into`] does the same but streams the body into a [`Sink`] as it
+//!   arrives, so a large download never has to fit in memory.
 //!
 //! Transport security is not what admits a payload: the stages admit every fetched binary by its
 //! pinned sha256 or ed25519 signature, whichever host served it. TLS lets them fetch from
@@ -41,6 +42,9 @@ pub use url::Url;
 /// Redirects [`Client::get`] follows before giving up (a GitHub release asset takes one).
 pub const MAX_REDIRECTS: usize = 5;
 
+/// Largest response head (status line + headers) accepted before the body starts.
+pub const MAX_HEAD: usize = 64 * 1024;
+
 /// A byte stream to one peer (a TCP connection).
 pub trait Stream {
     /// Send all of `data`.
@@ -53,6 +57,19 @@ pub trait Stream {
 pub trait Connector {
     type Stream: Stream;
     fn connect(&mut self, host: &str, port: u16) -> Result<Self::Stream, Error>;
+}
+
+/// Where a response body goes, chunk by chunk, as it arrives.
+pub trait Sink {
+    /// Consume the next chunk of the body.
+    fn write(&mut self, data: &[u8]) -> Result<(), Error>;
+}
+
+impl Sink for Vec<u8> {
+    fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.extend_from_slice(data);
+        Ok(())
+    }
 }
 
 /// Why a request failed.
@@ -70,6 +87,8 @@ pub enum Error {
     Status(u16),
     /// [`Client::get`] was redirected more than [`MAX_REDIRECTS`] times.
     Redirects,
+    /// The [`Sink`] refused a chunk of the body.
+    Sink(String),
 }
 
 impl fmt::Display for Error {
@@ -81,6 +100,7 @@ impl fmt::Display for Error {
             Error::Response(m) => write!(f, "bad response: {m}"),
             Error::Status(s) => write!(f, "non-2xx status {s}"),
             Error::Redirects => write!(f, "more than {MAX_REDIRECTS} redirects"),
+            Error::Sink(m) => write!(f, "body sink: {m}"),
         }
     }
 }
@@ -101,15 +121,14 @@ impl Method {
     }
 }
 
-/// A complete response: status, headers, and the body (everything up to the peer's close).
+/// A response's status line and headers.
 #[derive(Debug)]
-pub struct Response {
+pub struct Head {
     pub status: u16,
     head: String,
-    pub body: Vec<u8>,
 }
 
-impl Response {
+impl Head {
     /// `true` for a 2xx status.
     #[must_use]
     pub fn is_success(&self) -> bool {
@@ -125,16 +144,11 @@ impl Response {
         })
     }
 
-    /// Split a raw HTTP/1.x response into status, head and body.
-    fn parse(mut raw: Vec<u8>) -> Result<Response, Error> {
-        let sep = raw
-            .windows(4)
-            .position(|w| w == b"\r\n\r\n")
-            .ok_or(Error::Response("no header terminator"))?;
-        // Reuse `raw`'s allocation for the body (drop the head in place): payloads are large.
-        let body = raw.split_off(sep + 4);
-        raw.truncate(sep);
-        let head = String::from_utf8(raw).map_err(|_| Error::Response("head is not UTF-8"))?;
+    /// Parse a raw HTTP/1.x head (without the terminating blank line).
+    fn parse(raw: &[u8]) -> Result<Head, Error> {
+        let head = core::str::from_utf8(raw)
+            .map_err(|_| Error::Response("head is not UTF-8"))?
+            .to_string();
         let status = head
             .split("\r\n")
             .next()
@@ -142,7 +156,72 @@ impl Response {
             .and_then(|l| l.split_whitespace().nth(1))
             .and_then(|s| s.parse::<u16>().ok())
             .ok_or(Error::Response("bad status line"))?;
-        Ok(Response { status, head, body })
+        Ok(Head { status, head })
+    }
+}
+
+/// A complete response: status, headers, and the body (everything up to the peer's close).
+#[derive(Debug)]
+pub struct Response {
+    pub status: u16,
+    head: Head,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    /// `true` for a 2xx status.
+    #[must_use]
+    pub fn is_success(&self) -> bool {
+        self.head.is_success()
+    }
+
+    /// The value of the first `name` header (case-insensitive).
+    #[must_use]
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.head.header(name)
+    }
+}
+
+/// Splits the incoming bytes into the head (buffered, at most [`MAX_HEAD`]) and the body, which
+/// goes to `sink` only if `keep(status)`; otherwise it is dropped as it arrives.
+struct Splitter<'a> {
+    buf: Vec<u8>,
+    head: Option<(Head, bool)>,
+    sink: &'a mut dyn Sink,
+    keep: fn(u16) -> bool,
+}
+
+impl Splitter<'_> {
+    fn push(&mut self, data: &[u8]) -> Result<(), Error> {
+        if let Some((_, keep)) = &self.head {
+            return if *keep { self.sink.write(data) } else { Ok(()) };
+        }
+        // The terminator may straddle chunks: search from 3 bytes before the new data.
+        let from = self.buf.len().saturating_sub(3);
+        self.buf.extend_from_slice(data);
+        let Some(pos) = self.buf[from..].windows(4).position(|w| w == b"\r\n\r\n") else {
+            return if self.buf.len() > MAX_HEAD {
+                Err(Error::Response("head too large"))
+            } else {
+                Ok(())
+            };
+        };
+        let sep = from + pos;
+        let head = Head::parse(&self.buf[..sep])?;
+        let keep = (self.keep)(head.status);
+        let body = self.buf.split_off(sep + 4);
+        self.buf = Vec::new();
+        self.head = Some((head, keep));
+        if keep && !body.is_empty() {
+            self.sink.write(&body)?;
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Head, Error> {
+        self.head
+            .map(|(h, _)| h)
+            .ok_or(Error::Response("no header terminator"))
     }
 }
 
@@ -170,6 +249,65 @@ impl Client {
         url: &str,
         headers: &[(&str, &str)],
     ) -> Result<Response, Error> {
+        let mut body = Vec::new();
+        let head = self.exchange(conn, method, url, headers, &mut body, |_| true)?;
+        Ok(Response {
+            status: head.status,
+            head,
+            body,
+        })
+    }
+
+    /// GET `url`, following up to [`MAX_REDIRECTS`] redirects to `http(s)://` URLs, and return
+    /// the body of a 2xx response. Any host may serve the bytes: callers admit them by pin or
+    /// signature.
+    pub fn get<C: Connector>(&self, conn: &mut C, url: &str) -> Result<Vec<u8>, Error> {
+        let mut body = Vec::new();
+        self.get_into(conn, url, &mut body)?;
+        Ok(body)
+    }
+
+    /// [`Client::get`], streaming the 2xx body into `sink` as it arrives instead of returning it.
+    /// Only the final 2xx response's body reaches `sink`: redirect and error bodies are dropped.
+    /// On an error, part of the body may already have been written.
+    pub fn get_into<C: Connector>(
+        &self,
+        conn: &mut C,
+        url: &str,
+        sink: &mut dyn Sink,
+    ) -> Result<(), Error> {
+        let mut url = url.to_string();
+        for _ in 0..=MAX_REDIRECTS {
+            let head = self.exchange(conn, Method::Get, &url, &[], sink, |s| {
+                (200..300).contains(&s)
+            })?;
+            if head.is_success() {
+                return Ok(());
+            }
+            if !matches!(head.status, 301 | 302 | 303 | 307 | 308) {
+                return Err(Error::Status(head.status));
+            }
+            let loc = head
+                .header("location")
+                .ok_or(Error::Response("redirect without a Location"))?;
+            if Url::parse(loc).is_none() {
+                return Err(Error::Url(loc.to_string()));
+            }
+            url = loc.to_string();
+        }
+        Err(Error::Redirects)
+    }
+
+    /// One request; the body goes to `sink` if `keep(status)`, else it is dropped as it arrives.
+    fn exchange<C: Connector>(
+        &self,
+        conn: &mut C,
+        method: Method,
+        url: &str,
+        headers: &[(&str, &str)],
+        sink: &mut dyn Sink,
+        keep: fn(u16) -> bool,
+    ) -> Result<Head, Error> {
         let u = Url::parse(url).ok_or_else(|| Error::Url(url.to_string()))?;
         let mut req = format!("{} {} HTTP/1.1\r\n", method.as_str(), u.path);
         if !headers.iter().any(|(n, _)| n.eq_ignore_ascii_case("host")) {
@@ -187,42 +325,24 @@ impl Client {
         req.push_str(&self.user_agent);
         req.push_str("\r\n\r\n");
 
+        let mut split = Splitter {
+            buf: Vec::new(),
+            head: None,
+            sink,
+            keep,
+        };
         let mut stream = conn.connect(u.host, u.port)?;
-        let raw = if u.tls {
-            tls::exchange(&self.tls, &mut stream, u.host, req.as_bytes())?
+        if u.tls {
+            tls::exchange(&self.tls, &mut stream, u.host, req.as_bytes(), &mut |d| {
+                split.push(d)
+            })?;
         } else {
             stream.send(req.as_bytes())?;
-            let mut out = Vec::new();
             while let Some(chunk) = stream.recv()? {
-                out.extend_from_slice(&chunk);
+                split.push(&chunk)?;
             }
-            out
-        };
-        Response::parse(raw)
-    }
-
-    /// GET `url`, following up to [`MAX_REDIRECTS`] redirects to `http(s)://` URLs, and return
-    /// the body of a 2xx response. Any host may serve the bytes: callers admit them by pin or
-    /// signature.
-    pub fn get<C: Connector>(&self, conn: &mut C, url: &str) -> Result<Vec<u8>, Error> {
-        let mut url = url.to_string();
-        for _ in 0..=MAX_REDIRECTS {
-            let resp = self.request(conn, Method::Get, &url, &[])?;
-            if resp.is_success() {
-                return Ok(resp.body);
-            }
-            if !matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
-                return Err(Error::Status(resp.status));
-            }
-            let loc = resp
-                .header("location")
-                .ok_or(Error::Response("redirect without a Location"))?;
-            if Url::parse(loc).is_none() {
-                return Err(Error::Url(loc.to_string()));
-            }
-            url = loc.to_string();
         }
-        Err(Error::Redirects)
+        split.finish()
     }
 }
 
