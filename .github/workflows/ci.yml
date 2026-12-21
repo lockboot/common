@@ -3,6 +3,9 @@ name: ci
 on:
   push:
     branches: [main]
+    # Release: a v* tag builds, attests and publishes lockboot-cli (procedure: workspace
+    # RELEASING.md). The crates have no assets: consumers pin the tag's commit.
+    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -13,7 +16,81 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-      # fmt-check + clippy + tests on the host, then a no_std check for both UEFI targets
+      # fmt-check + clippy + tests on the host, then a no_std check for both UEFI targets and wasm
       # (everything in lockboot:build, built on demand by the Makefile).
       - name: CI (fmt-check + clippy + test + no_std check)
         run: make ci
+
+  # Static musl lockboot-cli, on every push/PR/tag. Byte-identical to a local `make build-<arch>`.
+  build:
+    name: build-${{ matrix.arch }}
+    needs: ci
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [x86_64, aarch64]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Build lockboot-cli for ${{ matrix.arch }}
+        run: make build-${{ matrix.arch }}
+
+      - name: Name it by arch
+        run: |
+          mkdir dist
+          cp build/${{ matrix.arch }}/lockboot-cli dist/lockboot-cli-${{ matrix.arch }}-linux-musl
+          sha256sum dist/*
+
+      - name: Upload lockboot-cli for ${{ matrix.arch }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: lockboot-cli-${{ matrix.arch }}
+          path: dist/*
+
+  # ---- release (tag: v*) ------------------------------------------------
+  release:
+    runs-on: ubuntu-latest
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Download binaries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: lockboot-cli-*
+          path: dist
+          merge-multiple: true
+
+      - name: List attestation subjects
+        run: (cd dist && sha256sum * | tee ../subjects.sha256)
+
+      # One build-provenance attestation over both binaries:
+      # `gh attestation verify <binary> --repo lockboot/common`.
+      - name: Attest binaries
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
+        with:
+          subject-checksums: subjects.sha256
+
+      # Created as a draft with its assets, then published: a release is immutable from the
+      # moment it is published (repo setting, workspace tools/rulesets.sh) and then accepts no
+      # uploads, so publishing first leaves it empty (as vaportpm v0.4.0 was).
+      - name: Create draft release
+        uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: dist/*
+          draft: true
+          prerelease: true
+          generate_release_notes: true
+          make_latest: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "${{ github.ref_name }}" -R "${{ github.repository }}" --draft=false
