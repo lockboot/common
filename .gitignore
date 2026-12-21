@@ -18,3 +18,4 @@ target
 .local
 .python_history
 __pycache__
+/build/

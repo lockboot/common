@@ -1,11 +1,35 @@
-# Host builds (tests) target static musl, linked by rust-lld (no system cc), as in stage1. The
-# crates themselves are libraries: consumers compile them under their own target and rustflags.
+# Host builds (tests, lockboot-cli) target static musl, linked by rust-lld (no system cc), as in
+# stage1. The other crates are libraries: consumers compile them under their own target and rustflags.
 [build]
 target = "x86_64-unknown-linux-musl"
 
 [target.x86_64-unknown-linux-musl]
-rustflags = ["-C", "linker=rust-lld", "-C", "target-feature=+crt-static", "-C", "link-arg=-static"]
+rustflags = [
+    "-C", "linker=rust-lld",
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=-static",
+    # As in stage1 (see its .cargo/config.toml): the binary must not depend on where CARGO_HOME and
+    # the toolchain are. Update the version and the commit hash with rust-toolchain.toml.
+    "--remap-path-prefix=/src/.cargo=/cargo",
+    "--remap-path-prefix=/tmp/.cargo=/cargo",
+    "--remap-path-prefix=/src/.rustup/toolchains/1.91.1-x86_64-unknown-linux-gnu/lib/rustlib/src/rust=/rustc/ed61e7d7e242494fb7057f2657300d9e77bb4fcb",
+]
+
+[target.aarch64-unknown-linux-musl]
+rustflags = [
+    "-C", "linker=rust-lld",
+    "-C", "target-feature=+crt-static",
+    "-C", "link-arg=-static",
+    # As in stage1 (see its .cargo/config.toml): the binary must not depend on where CARGO_HOME and
+    # the toolchain are. Update the version and the commit hash with rust-toolchain.toml.
+    "--remap-path-prefix=/src/.cargo=/cargo",
+    "--remap-path-prefix=/tmp/.cargo=/cargo",
+    "--remap-path-prefix=/src/.rustup/toolchains/1.91.1-x86_64-unknown-linux-gnu/lib/rustlib/src/rust=/rustc/ed61e7d7e242494fb7057f2657300d9e77bb4fcb",
+]
 
 [target.x86_64-unknown-linux-gnu]
 # Host target for proc-macros and build scripts.
 rustflags = ["-C", "linker=rust-lld"]
+
+[env]
+SOURCE_DATE_EPOCH = "0"
