@@ -44,14 +44,15 @@ enum Next {
 }
 
 /// Handshake with `host` (SNI and the certificate's name) over `stream`, send `request`, and
-/// return the decrypted response up to the peer's close (close_notify, or the TCP close some
-/// servers send instead once the response is complete).
+/// hand each decrypted chunk of the response to `on_data` up to the peer's close (close_notify,
+/// or the TCP close some servers send instead once the response is complete).
 pub(crate) fn exchange<S: Stream>(
     config: &Arc<ClientConfig>,
     stream: &mut S,
     host: &str,
     request: &[u8],
-) -> Result<Vec<u8>, Error> {
+    on_data: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
     let name = ServerName::try_from(String::from(host)).map_err(|e| tls_err("server name", e))?;
     let mut tls =
         UnbufferedClientConnection::new(config.clone(), name).map_err(|e| tls_err("client", e))?;
@@ -59,7 +60,6 @@ pub(crate) fn exchange<S: Stream>(
     let mut incoming: Vec<u8> = Vec::new();
     let mut outgoing: Vec<u8> = vec![0u8; 16 * 1024];
     let mut out_len = 0usize;
-    let mut response: Vec<u8> = Vec::new();
     let mut request_sent = false;
 
     loop {
@@ -69,7 +69,7 @@ pub(crate) fn exchange<S: Stream>(
                 while let Some(rec) = r.next_record() {
                     let rec = rec.map_err(|e| tls_err("record", e))?;
                     discard += rec.discard;
-                    response.extend_from_slice(rec.payload);
+                    on_data(rec.payload)?;
                 }
                 Next::Continue
             }
@@ -129,5 +129,5 @@ pub(crate) fn exchange<S: Stream>(
             },
         }
     }
-    Ok(response)
+    Ok(())
 }

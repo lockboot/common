@@ -50,8 +50,15 @@ impl Stream for ScriptStream {
         s.seen.last_mut().unwrap().2.extend_from_slice(data);
         Ok(())
     }
+    /// The reply in 3-byte chunks, so the head/body split is exercised across chunk boundaries.
     fn recv(&mut self) -> Result<Option<Vec<u8>>, Error> {
-        Ok(self.reply.take())
+        Ok(self.reply.as_mut().and_then(|r| {
+            if r.is_empty() {
+                None
+            } else {
+                Some(r.drain(..r.len().min(3)).collect())
+            }
+        }))
     }
 }
 
@@ -188,4 +195,68 @@ fn https_never_falls_back_to_plaintext() {
     assert_eq!(sent[0], 0x16, "TLS handshake record");
     assert!(!sent.windows(7).any(|w| w == b"/secret"));
     assert_eq!(script.seen[0].1, 443);
+}
+
+/// A sink that records what it got, optionally failing once it has seen `fail_after` bytes.
+struct Collect {
+    got: Vec<u8>,
+    fail_after: Option<usize>,
+}
+
+impl Sink for Collect {
+    fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.got.extend_from_slice(data);
+        match self.fail_after {
+            Some(n) if self.got.len() >= n => Err(Error::Sink(String::from("full"))),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[test]
+fn get_into_streams_only_the_final_2xx_body() {
+    let mut sink = Collect {
+        got: Vec::new(),
+        fail_after: None,
+    };
+    let (r, _) = run(
+        &[
+            b"HTTP/1.1 302 Found\r\nLocation: http://cdn/obj\r\n\r\nredirect body",
+            b"HTTP/1.1 200 OK\r\nContent-Type: x\r\n\r\nthe payload bytes",
+        ],
+        |c| client().get_into(c, "http://origin/asset", &mut sink),
+    );
+    r.unwrap();
+    assert_eq!(sink.got, b"the payload bytes");
+
+    let mut sink = Collect {
+        got: Vec::new(),
+        fail_after: None,
+    };
+    let (r, _) = run(&[b"HTTP/1.1 404 Not Found\r\n\r\nnot found page"], |c| {
+        client().get_into(c, "http://h/x", &mut sink)
+    });
+    assert!(matches!(r, Err(Error::Status(404))));
+    assert!(sink.got.is_empty(), "an error body never reaches the sink");
+}
+
+#[test]
+fn get_into_propagates_sink_errors() {
+    let mut sink = Collect {
+        got: Vec::new(),
+        fail_after: Some(4),
+    };
+    let (r, _) = run(&[b"HTTP/1.1 200 OK\r\n\r\n0123456789"], |c| {
+        client().get_into(c, "http://h/x", &mut sink)
+    });
+    assert!(matches!(r, Err(Error::Sink(_))), "{r:?}");
+}
+
+#[test]
+fn oversized_head_is_rejected() {
+    let mut raw = Vec::from(&b"HTTP/1.1 200 OK\r\nX: "[..]);
+    raw.resize(MAX_HEAD + 16, b'a');
+    let raw: &'static [u8] = raw.leak();
+    let (r, _) = run(&[raw], |c| client().get(c, "http://h/x"));
+    assert!(matches!(r, Err(Error::Response("head too large"))), "{r:?}");
 }
