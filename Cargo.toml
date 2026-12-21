@@ -1,7 +1,18 @@
 [workspace]
 resolver = "2"
-members = ["crates/http"]
+members = ["crates/http", "crates/metadata", "crates/sign"]
 
 [workspace.package]
 edition = "2021"
 license = "MIT OR Apache-2.0"
+
+# Shared by the format crates (sign, metadata): no_std + alloc, so they build for stage0's UEFI
+# targets and for wasm. serde_json must keep its default sorted maps (no `preserve_order` anywhere
+# in a consumer): the document stage1 re-serializes is what stage2 hashes into PCR 15.
+[workspace.dependencies]
+lockboot-sign = { path = "crates/sign", version = "=0.1.0" }
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+ed25519-compact = { version = "2", default-features = false }
+serde = { version = "1.0", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
+sha2 = { version = "0.10", default-features = false }

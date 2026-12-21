@@ -1,0 +1,11 @@
+[package]
+name = "lockboot-sign"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Lock.Boot's domain-separated ed25519 signatures: sign and verify (no_std)"
+
+[dependencies]
+base64 = { workspace = true }
+ed25519-compact = { workspace = true }
+sha2 = { workspace = true }

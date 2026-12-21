@@ -6,6 +6,7 @@
 //! opens a byte stream to `host:port` (stage0: EFI_DNS4 + EFI_TCP4; stage1: `std::net`), and a
 //! clock for certificate validity ([`TimeProvider`]: UEFI `GetTime` / the system clock). On a
 //! target with no OS randomness (UEFI) the caller also registers a getrandom backend.
+//! Feature `std` adds [`net`]: a `std::net` connector and the system clock, for callers with an OS.
 //!
 //! Policy, the same in both stages:
 //! - HTTP/1.1 with `Connection: close`: the body is everything until the peer closes.
@@ -22,9 +23,11 @@
 #![no_std]
 
 extern crate alloc;
-#[cfg(test)]
+#[cfg(any(test, feature = "std"))]
 extern crate std;
 
+#[cfg(feature = "std")]
+pub mod net;
 mod tls;
 mod url;
 

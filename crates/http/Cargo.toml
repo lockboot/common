@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Minimal HTTP/1.1 client with TLS 1.3 (rustls, no_std), shared by Lock.Boot's stage0 and stage1"
 
+[features]
+# `lockboot_http::net`: a std::net connector and the system clock, for consumers with an OS.
+std = []
+
 [dependencies]
 # rustls's no_std unbuffered client, TLS 1.3 only: no `tls12` (and no `std`) anywhere in this
 # crate's graph. The pure-Rust RustCrypto provider and the webpki-roots CA set.
