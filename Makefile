@@ -40,7 +40,7 @@ ci: docker-build-base
 		cargo fmt --all --check; \
 		cargo clippy --workspace --all-targets --all-features --locked -- -D warnings; \
 		cargo test --workspace --all-features --locked; \
-		for t in $(UEFI_TARGETS); do echo \">> no_std check for \$$t\"; cargo check --workspace --exclude lockboot-cli --locked --target \$$t; done; \
+		for t in $(UEFI_TARGETS); do echo \">> no_std check for \$$t\"; cargo check --workspace --exclude lockboot-cli --exclude lockboot-bootdisk --locked --target \$$t; done; \
 		echo '>> no_std check for $(WASM_TARGET)'; cargo check $(WASM_CRATES) --locked --target $(WASM_TARGET)"
 
 fmt-fix: docker-build-base

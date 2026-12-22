@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/cli", "crates/http", "crates/image", "crates/metadata", "crates/sign"]
+members = ["crates/bootdisk", "crates/cli", "crates/http", "crates/image", "crates/metadata", "crates/sign", "crates/userdata"]
 
 [workspace.package]
 edition = "2021"
@@ -10,6 +10,7 @@ license = "MIT OR Apache-2.0"
 # targets and for wasm. serde_json must keep its default sorted maps (no `preserve_order` anywhere
 # in a consumer): the document stage1 re-serializes is what stage2 hashes into PCR 15.
 [workspace.dependencies]
+lockboot-http = { path = "crates/http", version = "=0.1.0" }
 lockboot-image = { path = "crates/image", version = "=0.1.0" }
 lockboot-metadata = { path = "crates/metadata", version = "=0.1.0" }
 lockboot-sign = { path = "crates/sign", version = "=0.1.0" }

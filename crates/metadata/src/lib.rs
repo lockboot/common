@@ -15,7 +15,8 @@
 //! into the received user-data at the top level**, and re-evaluating — a loop that terminates at a
 //! `payload` (or a cycle). Each hop is appended to [`ArchConfig::resolved_manifests`] (provenance,
 //! carrying the resolved hash), which rides along in the doc handed to the payload.
-//! [`resolve`] is that loop, for both hops.
+//! [`resolve`] is that loop, for both hops, and [`admit`] checks what the resulting entry's URLs
+//! serve against its pin or signature.
 //!
 //! `no_std` + `alloc`, no I/O: the caller supplies the fetches ([`Fetch`]).
 
@@ -23,9 +24,11 @@
 
 extern crate alloc;
 
+mod admit;
 mod resolve;
 
-pub use resolve::{resolve, substitute, Error, Fetch, Resolved};
+pub use admit::{admit, Admitted};
+pub use resolve::{resolve, Error, Fetch, Resolved};
 
 use alloc::string::String;
 use alloc::vec;
@@ -61,6 +64,24 @@ impl Stage {
         match self {
             Stage::Stage1 => Domain::Stage1Manifest,
             Stage::Stage2 => Domain::Stage2Manifest,
+        }
+    }
+
+    /// The domain this hop's payloads are signed under.
+    #[must_use]
+    pub fn payload_domain(self) -> Domain {
+        match self {
+            Stage::Stage1 => Domain::Stage1Uki,
+            Stage::Stage2 => Domain::Stage2Payload,
+        }
+    }
+
+    /// The domain this hop's signed args are signed under.
+    #[must_use]
+    pub fn args_domain(self) -> Domain {
+        match self {
+            Stage::Stage1 => Domain::Stage1Args,
+            Stage::Stage2 => Domain::Stage2Args,
         }
     }
 }

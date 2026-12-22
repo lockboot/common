@@ -127,10 +127,16 @@ pub fn verify_digest(
         .map_err(|_| "ed25519 signature verification failed")
 }
 
+/// The sha256 of `data`.
+#[must_use]
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    Sha256::digest(data).into()
+}
+
 /// The lowercase hex sha256 of `data`.
 #[must_use]
 pub fn sha256_hex(data: &[u8]) -> String {
-    let digest = Sha256::digest(data);
+    let digest = sha256(data);
     let mut s = String::with_capacity(digest.len() * 2);
     for b in digest {
         s.push_str(&format!("{b:02x}"));

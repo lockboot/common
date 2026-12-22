@@ -22,7 +22,7 @@ pub trait Fetch {
     fn log(&mut self, msg: fmt::Arguments<'_>);
 }
 
-/// Why resolution failed. `E` is the caller's fetch error.
+/// Why resolution or admission failed. `E` is the caller's fetch error.
 #[derive(Debug)]
 pub enum Error<E> {
     /// The received document is not JSON.
@@ -35,12 +35,18 @@ pub enum Error<E> {
     Payload(&'static str),
     /// The manifest pointer fails validation.
     Manifest(&'static str),
-    /// A manifest or its signature could not be fetched from any of its URLs.
+    /// A payload, manifest, signature or args could not be fetched from any of its URLs.
     Fetch(E),
     /// The manifest does not match its pinned sha256.
     Pin { expected: String, got: String },
     /// The manifest's signature does not verify.
     Signature(&'static str),
+    /// The payload does not match its pinned sha256.
+    PayloadPin { expected: String, got: String },
+    /// The payload's signature does not verify.
+    PayloadSignature(&'static str),
+    /// The signed args' signature does not verify.
+    ArgsSignature(&'static str),
     /// The verified manifest is not JSON.
     ManifestJson(serde_json::Error),
     /// The same manifest came up twice.
@@ -63,6 +69,11 @@ impl<E: fmt::Display> fmt::Display for Error<E> {
                 )
             }
             Error::Signature(m) => write!(f, "manifest verification failed: {m}"),
+            Error::PayloadPin { expected, got } => {
+                write!(f, "payload sha256 mismatch: expected {expected}, got {got}")
+            }
+            Error::PayloadSignature(m) => write!(f, "payload verification failed: {m}"),
+            Error::ArgsSignature(m) => write!(f, "signed args verification failed: {m}"),
             Error::ManifestJson(e) => write!(f, "manifest is not valid JSON: {e}"),
             Error::Cycle { url, sha256 } => {
                 write!(f, "manifest resolution cycle at {url} (sha256:{sha256})")
@@ -151,12 +162,16 @@ pub fn resolve<F: Fetch>(
 }
 
 /// Replace `{sha256}` in each URL with a content digest (content-addressed signatures).
-#[must_use]
-pub fn substitute(urls: &UrlList, sha256: &str) -> Vec<String> {
+pub(crate) fn substitute(urls: &UrlList, sha256: &str) -> Vec<String> {
     urls.0
         .iter()
         .map(|u| u.replace("{sha256}", sha256))
         .collect()
+}
+
+/// Lowercase hex.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn entry_mut(
@@ -228,7 +243,10 @@ fn try_manifest<F: Fetch>(
 }
 
 /// The body of the first URL that responds.
-fn fetch_first<F: Fetch>(urls: &[String], net: &mut F) -> Result<Vec<u8>, Error<F::Error>> {
+pub(crate) fn fetch_first<F: Fetch>(
+    urls: &[String],
+    net: &mut F,
+) -> Result<Vec<u8>, Error<F::Error>> {
     let mut last = Error::Manifest("no signature url provided");
     for url in urls {
         match net.fetch(url) {
@@ -262,22 +280,22 @@ fn deep_merge(base: &mut Value, overlay: &Value) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use alloc::collections::BTreeMap;
     use alloc::string::ToString;
     use lockboot_sign::{pem_from_seed, pubkey_b64_from_seed, sign, Domain};
     use serde_json::json;
 
-    const A: [u8; 32] = [1; 32];
-    const B: [u8; 32] = [2; 32];
+    pub(crate) const A: [u8; 32] = [1; 32];
+    pub(crate) const B: [u8; 32] = [2; 32];
     const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     /// A web of canned bodies; anything else is a 404.
     #[derive(Default)]
-    struct Web {
-        pages: BTreeMap<String, Vec<u8>>,
-        log: Vec<String>,
+    pub(crate) struct Web {
+        pub(crate) pages: BTreeMap<String, Vec<u8>>,
+        pub(crate) log: Vec<String>,
     }
 
     impl Fetch for Web {
@@ -292,7 +310,13 @@ mod tests {
 
     impl Web {
         /// Serve `body` at `url` and its signature at `<url>.sig`.
-        fn signed(mut self, url: &str, body: &str, seed: &[u8; 32], domain: Domain) -> Web {
+        pub(crate) fn signed(
+            mut self,
+            url: &str,
+            body: &str,
+            seed: &[u8; 32],
+            domain: Domain,
+        ) -> Web {
             let sig = sign(&pem_from_seed(seed), domain, body.as_bytes()).unwrap();
             self.pages.insert(url.into(), body.as_bytes().to_vec());
             self.pages.insert(format!("{url}.sig"), sig.signature);
