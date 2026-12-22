@@ -1,0 +1,1 @@
+{"app":{"port":8080},"_stage2":{"x86_64":{"resolved_manifests":[{"url":"http://evil","ed25519":"FORGED"}],"payload":{"url":"http://127.0.0.1:18431/p","sha256":"0b6f1a3220d0402d3b7a0ea5e4b21e9a36ad0749233860f925950f47b2172c02"}}}}

@@ -1,0 +1,12 @@
+[package]
+name = "lockboot-image"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Lock.Boot's detached stage2 runtime image: the _image table, its PCR 14 measurement and its dm-verity hash tree (no_std)"
+
+[dependencies]
+lockboot-metadata = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
