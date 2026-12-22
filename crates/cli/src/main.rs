@@ -20,6 +20,7 @@ use clap::{Args, Parser, Subcommand};
 use lockboot_image::{Checker, Image, Table};
 use lockboot_metadata::{ArchConfig, Entry, ManifestRef, Payload, StageConfig, UrlList, UserData};
 use lockboot_sign::{pem_from_seed, pubkey_b64_from_seed, sha256_hex, Domain, Signed};
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -48,11 +49,13 @@ enum Cmd {
     Image(ImageCmd),
     /// Sign/pin the UKI and stage2 for one arch, compose mirror URLs, emit into --out.
     Create(CreateArgs),
-    /// Validate a user-data doc (both _stage1 and _stage2) against the admission rules.
+    /// Check a user-data document or manifest: the admission rules, and keys the stages would ignore.
     Validate {
         /// A user-data.json file, or a directory containing one.
         path: PathBuf,
     },
+    /// Print the JSON Schema of the user-data, for editors and other tools.
+    Schema,
     /// Edit an existing deployment's user-data.json: add/remove mirror base URLs.
     Modify(ModifyArgs),
     /// Compose one release manifest naming both hops (and any detached image), signed for both.
@@ -215,6 +218,10 @@ fn main() -> Result<()> {
         Cmd::Image(ImageCmd::Verify { table, image }) => image_verify(&table, &image),
         Cmd::Create(a) => create(a),
         Cmd::Validate { path } => validate(&path),
+        Cmd::Schema => {
+            print!("{SCHEMA}");
+            Ok(())
+        }
         Cmd::Modify(a) => modify(a),
         Cmd::Manifest(a) => manifest(a),
         Cmd::UserData(a) => user_data(a),
@@ -579,16 +586,14 @@ fn set_arch(obj: &mut Map<String, Value>, stage_key: &str, arch: &str, entry: Va
     Ok(())
 }
 
+/// The JSON Schema of the user-data, for editors and tools that are not this one.
+const SCHEMA: &str = include_str!("../../../schema/user-data.schema.json");
+
 fn validate(path: &Path) -> Result<()> {
     let path = doc_path(path);
     let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let ud: UserData = serde_json::from_str(&text).context("parsing user-data JSON")?;
-    let mut errors = Vec::new();
-    check_stage(&ud.stage1, "_stage1", &mut errors);
-    check_stage(&ud.stage2, "_stage2", &mut errors);
-    if ud.stage1.is_none() && ud.stage2.is_none() {
-        errors.push("document has neither _stage1 nor _stage2".to_string());
-    }
+    let doc: Value = serde_json::from_str(&text).context("parsing user-data JSON")?;
+    let errors = check_document(&doc);
     if errors.is_empty() {
         println!("{}: valid", path.display());
         Ok(())
@@ -600,14 +605,84 @@ fn validate(path: &Path) -> Result<()> {
     }
 }
 
-fn check_stage(stage: &Option<StageConfig>, name: &str, errors: &mut Vec<String>) {
-    let Some(s) = stage else { return };
-    for (arch, entry) in [("x86_64", &s.x86_64), ("aarch64", &s.aarch64)] {
-        if let Some(e) = entry {
-            if let Err(m) = e.validate() {
-                errors.push(format!("{name}.{arch}: {m}"));
+/// Everything wrong with a user-data document or manifest: what the stages would reject, and what
+/// they would silently ignore (a misspelled key), which is worse to find out at boot. The workload's
+/// own top-level keys are not looked at.
+fn check_document(doc: &Value) -> Vec<String> {
+    let mut errors = Vec::new();
+    if doc.get("_stage1").is_none() && doc.get("_stage2").is_none() {
+        errors.push("document has neither _stage1 nor _stage2".to_string());
+    }
+    for (key, value) in doc.as_object().into_iter().flatten() {
+        match key.as_str() {
+            "_stage1" | "_stage2" => {
+                check_arches(key, value, &mut errors, |e: &ArchConfig| e.validate());
+            }
+            "_image" => check_arches(key, value, &mut errors, Image::validate),
+            _ => {}
+        }
+    }
+    errors
+}
+
+/// Check each architecture's entry under a top-level key.
+fn check_arches<T: DeserializeOwned + Serialize>(
+    key: &str,
+    value: &Value,
+    errors: &mut Vec<String>,
+    validate: impl Fn(&T) -> Result<(), &'static str>,
+) {
+    let Some(arches) = value.as_object().filter(|a| !a.is_empty()) else {
+        errors.push(format!(
+            "{key}: must be an object with an x86_64 or aarch64 entry"
+        ));
+        return;
+    };
+    for (arch, entry) in arches {
+        let at = format!("{key}.{arch}");
+        if arch != "x86_64" && arch != "aarch64" {
+            errors.push(format!("{at}: not an architecture (x86_64 or aarch64)"));
+            continue;
+        }
+        let typed: T = match serde_json::from_value(entry.clone()) {
+            Ok(t) => t,
+            Err(e) => {
+                errors.push(format!("{at}: {e}"));
+                continue;
+            }
+        };
+        if let Err(m) = validate(&typed) {
+            errors.push(format!("{at}: {m}"));
+        }
+        // What the types took in, they write back out: a key that is gone was ignored.
+        if let Ok(kept) = serde_json::to_value(&typed) {
+            ignored_keys(&at, entry, &kept, errors);
+        }
+    }
+}
+
+/// Report the keys of `given` that are missing from `kept`.
+fn ignored_keys(at: &str, given: &Value, kept: &Value, errors: &mut Vec<String>) {
+    match (given, kept) {
+        (Value::Object(given), Value::Object(kept)) => {
+            for (k, v) in given {
+                match kept.get(k) {
+                    Some(kept) => ignored_keys(&format!("{at}.{k}"), v, kept, errors),
+                    None if k == "payload" || k == "manifest" => {
+                        errors.push(format!("{at}: has both payload and manifest; use one"));
+                    }
+                    // Written back empty: the types leave it out.
+                    None if k == "resolved_manifests" && v == &json!([]) => {}
+                    None => errors.push(format!("{at}.{k}: unknown key, would be ignored")),
+                }
             }
         }
+        (Value::Array(given), Value::Array(kept)) => {
+            for (i, (g, k)) in given.iter().zip(kept).enumerate() {
+                ignored_keys(&format!("{at}[{i}]"), g, k, errors);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1048,5 +1123,101 @@ mod tests {
             }
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// `validate` and the schema are two statements of the same rules: hold them to each other.
+    #[test]
+    fn validate_agrees_with_the_schema() {
+        let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+        let validator = jsonschema::draft202012::new(&schema).unwrap();
+        let sha = "ab".repeat(32);
+        let key = pubkey_b64_from_seed(&[7u8; 32]);
+        let payload = json!({ "url": "http://h/p", "sha256": sha });
+        let manifest = json!({ "url": "http://h/m", "ed25519": key });
+        let image = json!({ "url": "http://h/i", "root_hash": sha, "salt": "00ff",
+            "data_blocks": 3, "base_block": 1, "base_len": 5 });
+        // `base` with `key` set to `value` (or removed, for null).
+        let with = |base: &Value, key: &str, value: Value| {
+            let mut v = base.clone();
+            match value {
+                Value::Null => v.as_object_mut().unwrap().remove(key),
+                _ => v.as_object_mut().unwrap().insert(key.into(), value),
+            };
+            v
+        };
+        let stage2 = |entry: Value| json!({ "_stage2": { "x86_64": entry } });
+        let pay = |p: Value| stage2(json!({ "payload": p }));
+        let man = |m: Value| stage2(json!({ "manifest": m }));
+        let img = |i: Value| with(&pay(payload.clone()), "_image", json!({ "aarch64": i }));
+        let signed = json!({ "url": ["http://h/p", "https://h/p"], "ed25519": key });
+        let args = with(&signed, "args_url", json!("http://h/a"));
+
+        let good = [
+            pay(payload.clone()),
+            pay(with(&payload, "args", json!(["a", "b c"]))),
+            pay(with(&signed, "sig_url", json!("http://h/{sha256}.sig"))),
+            pay(with(&args, "args_sig_url", json!(["http://h/s"]))),
+            man(manifest.clone()),
+            man(with(&manifest, "sha256", json!(sha.to_uppercase()))),
+            json!({ "_stage1": { "aarch64": { "manifest": manifest } }, "app": { "_any": [1] } }),
+            stage2(json!({ "payload": payload, "resolved_manifests": [manifest] })),
+            img(image.clone()),
+        ];
+        let bad = [
+            json!({ "app": 1 }),
+            json!({ "_stage2": {} }),
+            json!({ "_stage2": { "x86-64": { "payload": payload } } }),
+            stage2(json!({})),
+            stage2(json!({ "payload": payload, "manifest": manifest })),
+            stage2(json!({ "payload": payload, "note": 1 })),
+            stage2(json!({ "payload": payload, "resolved_manifests": [{ "url": "http://h/m" }] })),
+            pay(with(&payload, "arg", json!(["typo"]))),
+            pay(with(&payload, "args", json!("not a list"))),
+            pay(with(&payload, "url", json!([]))),
+            pay(with(&payload, "url", json!("ftp://h/p"))),
+            pay(with(&payload, "url", json!("http://h/a b"))),
+            pay(with(&payload, "url", Value::Null)),
+            pay(with(&payload, "sha256", json!("abcd"))),
+            pay(with(&payload, "sha256", Value::Null)),
+            pay(with(&payload, "ed25519", json!(key))),
+            pay(with(&payload, "args_url", json!("http://h/a"))),
+            pay(with(&signed, "args_sig_url", json!("http://h/s"))),
+            pay(with(&signed, "ed25519", json!("AAAA"))),
+            man(with(&manifest, "ed25519", Value::Null)),
+            man(with(&manifest, "sha256", json!("zz"))),
+            man(with(&manifest, "sha265", json!(sha))),
+            img(with(&image, "root_hash", json!(sha.to_uppercase()))),
+            img(with(&image, "salt", json!("0"))),
+            img(with(&image, "url", json!("h/i"))),
+            img(with(&image, "url", Value::Null)),
+            img(with(&image, "data_blocks", json!(0))),
+            img(with(&image, "base_len", json!(-1))),
+            img(with(&image, "size", json!(1))),
+            with(&pay(payload.clone()), "_image", json!({})),
+        ];
+        for doc in good.iter().chain(schema["examples"].as_array().unwrap()) {
+            assert_eq!(check_document(doc), Vec::<String>::new(), "{doc}");
+            assert!(validator.is_valid(doc), "schema rejects {doc}");
+        }
+        for doc in &bad {
+            assert!(!check_document(doc).is_empty(), "validate accepts {doc}");
+            assert!(!validator.is_valid(doc), "schema accepts {doc}");
+        }
+        // A schema cannot relate two numbers: only `validate` knows the base must fit.
+        let outside = img(with(&image, "base_block", json!(3)));
+        assert!(validator.is_valid(&outside) && !check_document(&outside).is_empty());
+    }
+
+    #[test]
+    fn validate_names_the_key() {
+        let doc = json!({ "_stage2": { "x86-64": {}, "aarch64": { "payload": {
+            "url": "http://h/p", "sha256": "ab".repeat(32), "arg": [] } } } });
+        assert_eq!(
+            check_document(&doc),
+            [
+                "_stage2.aarch64.payload.arg: unknown key, would be ignored",
+                "_stage2.x86-64: not an architecture (x86_64 or aarch64)",
+            ]
+        );
     }
 }

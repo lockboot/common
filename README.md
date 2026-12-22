@@ -32,7 +32,8 @@ For everything in the lockboot formats that is not tied to a platform; a static 
 | `keygen`, `sign`, `verify-sig` | ed25519 release keys, and detached signatures for one signing role |
 | `manifest`, `user-data` | one signed release manifest for both hops, and the operator document that points at it |
 | `image measure`, `image verify` | a detached image's PCR 14 measurement; check a whole image against its `image.json` |
-| `create`, `modify`, `validate` | a self-hosted deployment directory with mirrors; check a user-data document |
+| `create`, `modify`, `validate` | a self-hosted deployment directory with mirrors; strictly check a user-data document or manifest |
+| `schema` | the user-data's JSON Schema ([`schema/user-data.schema.json`](schema/user-data.schema.json)), for editors and other tools |
 
 ## Building
 

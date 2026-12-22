@@ -11,4 +11,9 @@ lockboot-metadata = { workspace = true }
 lockboot-sign = { workspace = true }
 anyhow = "1.0"
 clap = { version = "4", features = ["derive"] }
+serde = { workspace = true }
 serde_json = { workspace = true, features = ["std"] }
+
+[dev-dependencies]
+# Holds the published schema to `validate`. No network: the schema has no outside references.
+jsonschema = { version = "0.33", default-features = false }

@@ -163,8 +163,8 @@ impl Image {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.url.0.is_empty() {
-            return Err("url is empty");
+        if !self.url.is_valid() {
+            return Err("url must be a non-empty http(s):// URL (or list), printable ASCII");
         }
         self.table.validate()
     }
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn rejects_table_injection_and_bad_bounds() {
-        let u = || json!("u");
+        let u = || json!("http://h/i");
         // A space would add a dm table parameter.
         assert!(entry(u(), &format!("{ROOT} 1"), "00", 3, 1, 1).is_err());
         assert!(entry(u(), &ROOT.to_uppercase(), "00", 3, 1, 1).is_err());
@@ -228,6 +228,7 @@ mod tests {
         assert!(entry(u(), ROOT, "00", u64::MAX, 1, 1).is_err());
         assert!(entry(u(), ROOT, "00", 3, u64::MAX, 1).is_err());
         assert!(entry(json!([]), ROOT, "00", 3, 1, 1).is_err());
+        assert!(entry(json!("ftp://h/i"), ROOT, "00", 3, 1, 1).is_err());
         assert!(entry(u(), ROOT, "00", 3, 1, 1).is_ok());
         let none = Image::from_config(b"{\"other\":1}", Arch::X86_64);
         assert!(matches!(none, Err(Error::NoEntry(Arch::X86_64))));

@@ -165,6 +165,14 @@ impl<'de> Deserialize<'de> for UrlList {
     }
 }
 
+impl UrlList {
+    /// Non-empty, and every URL is http(s):// in printable ASCII.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        !self.0.is_empty() && self.0.iter().all(|s| ok_url(s))
+    }
+}
+
 impl Serialize for UrlList {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self.0.as_slice() {
@@ -255,9 +263,6 @@ fn ok_url(s: &str) -> bool {
     (s.starts_with("http://") || s.starts_with("https://"))
         && s.chars().all(|c| c.is_ascii_graphic())
 }
-fn ok_list(l: &UrlList) -> bool {
-    !l.0.is_empty() && l.0.iter().all(|s| ok_url(s))
-}
 fn ok_sha256(hex: &str) -> bool {
     hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -282,18 +287,18 @@ impl ArchConfig {
 impl Payload {
     /// Validate the URL(s) + the single verification field, returning the selected [`Admit`] mode.
     pub fn admission(&self) -> Result<Admit, &'static str> {
-        if !ok_list(&self.url) {
+        if !self.url.is_valid() {
             return Err(
                 "url must be a non-empty http(s):// URL (or list of them), printable ASCII",
             );
         }
-        if self.sig_url.as_ref().is_some_and(|l| !ok_list(l)) {
+        if self.sig_url.as_ref().is_some_and(|l| !l.is_valid()) {
             return Err("sig_url must be http(s):// URL(s), printable ASCII");
         }
-        if self.args_url.as_ref().is_some_and(|l| !ok_list(l)) {
+        if self.args_url.as_ref().is_some_and(|l| !l.is_valid()) {
             return Err("args_url must be http(s):// URL(s), printable ASCII");
         }
-        if self.args_sig_url.as_ref().is_some_and(|l| !ok_list(l)) {
+        if self.args_sig_url.as_ref().is_some_and(|l| !l.is_valid()) {
             return Err("args_sig_url must be http(s):// URL(s), printable ASCII");
         }
         if self.args_sig_url.is_some() && self.args_url.is_none() {
@@ -328,12 +333,12 @@ impl Payload {
 impl ManifestRef {
     /// Validate the manifest pointer.
     pub fn validate(&self) -> Result<(), &'static str> {
-        if !ok_list(&self.url) {
+        if !self.url.is_valid() {
             return Err(
                 "manifest url must be a non-empty http(s):// URL (or list), printable ASCII",
             );
         }
-        if self.sig_url.as_ref().is_some_and(|l| !ok_list(l)) {
+        if self.sig_url.as_ref().is_some_and(|l| !l.is_valid()) {
             return Err("manifest sig_url must be http(s):// URL(s), printable ASCII");
         }
         if self.sha256.as_ref().is_some_and(|h| !ok_sha256(h)) {
